@@ -59,6 +59,28 @@ class TestStart:
         assert cmd[-2:] == ["port", "443"]       # BPF filter, shell-split
         assert path == capture_dir / "run.pcap"
 
+    def test_buffer_kib_sets_ring_buffer(self, capture_dir):
+        cap = CaptureController(capture_dir=str(capture_dir))
+
+        with patch("netemu.capture.subprocess.Popen", return_value=_fake_proc()) as popen:
+            with patch("netemu.capture.time.sleep"):
+                cap.start(filename="run.pcap", filter_expr="port 443", buffer_kib=262144)
+
+        cmd = popen.call_args[0][0]
+        assert cmd[cmd.index("-B") + 1] == "262144"
+        assert cmd[-2:] == ["port", "443"]       # the filter still comes last
+        assert cap._metadata["buffer_kib"] == 262144
+
+    def test_no_buffer_option_by_default(self, capture_dir):
+        cap = CaptureController(capture_dir=str(capture_dir))
+
+        with patch("netemu.capture.subprocess.Popen", return_value=_fake_proc()) as popen:
+            with patch("netemu.capture.time.sleep"):
+                cap.start(filename="run.pcap")
+
+        assert "-B" not in popen.call_args[0][0]
+        assert "buffer_kib" not in cap._metadata
+
     def test_autogenerates_filename(self, capture_dir):
         cap = CaptureController(capture_dir=str(capture_dir))
 
@@ -130,6 +152,30 @@ class TestStop:
         assert meta["profile"] == "5g_urban"
         assert meta["t_end"] >= meta["t_start"]
         assert meta["size_bytes"] == len(PCAP_HEADER)
+
+    def test_stop_parses_tcpdump_drop_summary(self, capture_dir):
+        cap = CaptureController(capture_dir=str(capture_dir))
+        proc = self._start(cap)
+        proc.stderr.read.return_value = (
+            b"1234 packets captured\n5678 packets received by filter\n"
+            b"9 packets dropped by kernel\n"
+        )
+        (capture_dir / "run.pcap").write_bytes(PCAP_HEADER)
+
+        cap.stop()
+
+        assert cap.stats == {
+            "captured": 1234, "received_by_filter": 5678, "dropped_by_kernel": 9,
+        }
+
+    def test_stats_stay_empty_without_a_summary(self, capture_dir):
+        cap = CaptureController(capture_dir=str(capture_dir))
+        self._start(cap)
+        (capture_dir / "run.pcap").write_bytes(PCAP_HEADER)
+
+        cap.stop()
+
+        assert cap.stats == {}
 
     def test_sidecar_is_owner_only(self, capture_dir):
         cap = CaptureController(capture_dir=str(capture_dir))
