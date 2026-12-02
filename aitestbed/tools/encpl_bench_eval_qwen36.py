@@ -1779,7 +1779,7 @@ def main():
     capture_filter = None
     pcap_file = None
     if args.capture_pcap:
-        from capture.controller import CaptureController
+        from capture import CaptureController
         pcap_iface = args.capture_interface or _resolve_capture_interface(
             args.base_url)
         _preflight_capture(pcap_iface, Path(args.capture_dir))

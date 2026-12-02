@@ -1525,8 +1525,12 @@ class TestbedOrchestrator:
                     f"(port-filtered loopback, sidecar {sidecar_url})")
                 if not self._encpl_apply_loopback_netem(
                         encpl_tiered, tcp_port, profile_name):
-                    logger.warning(
-                        "Failed to apply loopback netem (may require sudo)")
+                    # An unshaped run looks normal in the results, which is
+                    # worse than a failed run, so abort like the
+                    # whole-interface path does.
+                    raise RuntimeError(
+                        f"Failed to apply loopback netem for profile "
+                        f"'{profile_name}'; experiment aborted")
             elif encpl_tiered["tiered"]:
                 logger.info(
                     f"  Tiered run against remote sidecar {sidecar_url}: "

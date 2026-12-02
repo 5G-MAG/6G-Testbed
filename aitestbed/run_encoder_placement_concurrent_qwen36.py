@@ -113,7 +113,7 @@ from clients.encoder_placement_client_qwen36 import (  # noqa: E402
     EncoderPlacementQwen36Client,
 )
 from analysis.logger import TrafficLogger, LogRecord  # noqa: E402
-from capture.controller import CaptureController  # noqa: E402
+from capture import CaptureController  # noqa: E402
 from scenarios.base import ScenarioResult  # noqa: E402
 from scenarios.encoder_placement_concurrent_qwen36 import (  # noqa: E402
     EncoderPlacementConcurrentQwen36Scenario,
