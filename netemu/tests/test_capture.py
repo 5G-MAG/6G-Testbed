@@ -6,6 +6,7 @@ verified without root or a live interface.
 """
 
 import json
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -67,19 +68,22 @@ class TestStart:
                 cap.start(filename="run.pcap", filter_expr="port 443", buffer_kib=262144)
 
         cmd = popen.call_args[0][0]
+        assert cmd.count("-B") == 1
         assert cmd[cmd.index("-B") + 1] == "262144"
         assert cmd[-2:] == ["port", "443"]       # the filter still comes last
         assert cap._metadata["buffer_kib"] == 262144
 
-    def test_no_buffer_option_by_default(self, capture_dir):
+    def test_default_buffer_is_16_mib(self, capture_dir):
         cap = CaptureController(capture_dir=str(capture_dir))
 
         with patch("netemu.capture.subprocess.Popen", return_value=_fake_proc()) as popen:
             with patch("netemu.capture.time.sleep"):
                 cap.start(filename="run.pcap")
 
-        assert "-B" not in popen.call_args[0][0]
-        assert "buffer_kib" not in cap._metadata
+        cmd = popen.call_args[0][0]
+        assert cmd.count("-B") == 1
+        assert cmd[cmd.index("-B") + 1] == "16384"
+        assert cap._metadata["buffer_kib"] == 16384
 
     def test_autogenerates_filename(self, capture_dir):
         cap = CaptureController(capture_dir=str(capture_dir))
@@ -177,6 +181,7 @@ class TestStop:
 
         assert cap.stats == {}
 
+    @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX file modes")
     def test_sidecar_is_owner_only(self, capture_dir):
         cap = CaptureController(capture_dir=str(capture_dir))
         self._start(cap)
@@ -296,3 +301,15 @@ class TestCaptureToContextManager:
                         raise RuntimeError("workload failed")
 
         assert cap.is_running() is False
+
+
+def test_drop_counters_are_retained_not_assumed_zero(capture_dir):
+    cap = CaptureController(capture_dir=str(capture_dir))
+    proc = _fake_proc()
+    proc.stderr.read.return_value = b'7 packets captured\n9 packets received by filter\n2 packets dropped by kernel\n'
+    with patch('netemu.capture.subprocess.Popen', return_value=proc), patch('netemu.capture.time.sleep'):
+        path = cap.start(filename='counters.pcap')
+        path.write_bytes(PCAP_HEADER)
+        cap.stop()
+    meta = json.loads(path.with_suffix('.pcap.metadata.json').read_text())
+    assert meta['capture_stats'] == {'packets_captured':7,'packets_received_by_filter':9,'packets_dropped_by_kernel':2}

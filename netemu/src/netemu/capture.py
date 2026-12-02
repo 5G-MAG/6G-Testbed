@@ -29,6 +29,9 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+# tcpdump ring buffer (-B) when the caller does not ask for another size.
+DEFAULT_BUFFER_KIB = 16384
+
 
 class CaptureController:
     """
@@ -82,11 +85,10 @@ class CaptureController:
             filename: Output filename (auto-generated if not provided)
             filter_expr: BPF filter expression (e.g., "port 443")
             metadata: Extra fields for the metadata sidecar
-            buffer_kib: Capture ring buffer in KiB (tcpdump -B). Loopback
-                bursts of 64 KB GSO super-packets overflow tcpdump's default
-                ring of about 2 MB and the kernel silently drops most of the
-                frames; 262144 (256 MB) avoids that. None keeps tcpdump's
-                default.
+            buffer_kib: Capture ring buffer in KiB (tcpdump -B); None uses
+                DEFAULT_BUFFER_KIB (16 MiB). Loopback bursts of 64 KB GSO
+                super-packets can overflow even that and the kernel then
+                silently drops frames; 262144 (256 MB) avoids it.
 
         Returns:
             Path to the capture file, or None if failed
@@ -101,15 +103,17 @@ class CaptureController:
 
         self._current_file = self.capture_dir / filename
         self.stats = {}
+        buffer = int(buffer_kib) if buffer_kib else DEFAULT_BUFFER_KIB
 
         cmd = [
             "sudo", "tcpdump",
             "-i", self.interface,
             "-w", str(self._current_file),
+            "-n", "-s", "0",  # Numeric addresses, full packets.
+            "-B", str(buffer),  # Default 16 MiB, for large media transfers.
             "-U",  # Packet-buffered output
+            "--immediate-mode",  # Flush kernel batches for short final transfers.
         ]
-        if buffer_kib:
-            cmd.extend(["-B", str(int(buffer_kib))])
 
         if filter_expr:
             cmd.extend(shlex.split(filter_expr))
@@ -119,14 +123,16 @@ class CaptureController:
             self._process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE
+                stderr=subprocess.PIPE,
+                env={**os.environ, "LC_ALL": "C"},
             )
             self._metadata = {
                 "schema_version": 1,
                 "pcap_file": self._current_file.name,
                 "interface": self.interface,
                 "filter": filter_expr or "",
-                **({"buffer_kib": int(buffer_kib)} if buffer_kib else {}),
+                "capture_mode": "immediate",
+                "buffer_kib": buffer,
                 "t_start": time.time(),
                 **(metadata or {}),
             }
@@ -170,13 +176,18 @@ class CaptureController:
 
         result = self._current_file
         return_code = self._process.returncode
-        # tcpdump prints its packet and drop summary to stderr on exit.
-        try:
-            raw = self._process.stderr.read() if self._process.stderr else b""
-        except Exception:
-            raw = b""
-        self.stats = self._parse_tcpdump_summary(
-            (raw or b"").decode(errors="replace"))
+        stderr = self._process.stderr.read().decode(errors="replace") if self._process.stderr else ""
+        # Missing counters remain unavailable. They must never imply zero loss.
+        capture_stats = {}
+        for key, label in (("packets_captured", "packets captured"),
+                           ("packets_received_by_filter", "packets received by filter"),
+                           ("packets_dropped_by_kernel", "packets dropped by kernel")):
+            match = re.search(r"(?m)^\s*(\d+) " + label + r"\s*$", stderr)
+            capture_stats[key] = int(match.group(1)) if match else None
+        self._metadata["capture_stats"] = capture_stats
+        # The same summary as a dict for callers that read it directly
+        # (run_qwen36_matrix.py): lines tcpdump did not print stay absent.
+        self.stats = self._parse_tcpdump_summary(stderr)
         dropped = (self.stats.get("dropped_by_kernel") or 0) \
             + (self.stats.get("dropped_by_tcpdump") or 0)
         if dropped:
