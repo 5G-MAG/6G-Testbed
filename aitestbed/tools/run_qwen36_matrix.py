@@ -93,7 +93,7 @@ for _p in (str(TOOLS_DIR), str(AITESTBED_ROOT),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from capture.controller import CaptureController  # noqa: E402
+from capture import CaptureController  # noqa: E402
 from netemu.emulator import NetworkEmulator  # noqa: E402
 
 LOG = "[q36m]"

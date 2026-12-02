@@ -118,7 +118,7 @@ import yaml  # noqa: E402
 
 from clients.encoder_placement_client import EncoderPlacementClient  # noqa: E402
 from analysis.logger import TrafficLogger, LogRecord  # noqa: E402
-from capture.controller import CaptureController  # noqa: E402
+from capture import CaptureController  # noqa: E402
 from scenarios.base import ScenarioResult  # noqa: E402
 from scenarios.encoder_placement_concurrent import (  # noqa: E402
     EncoderPlacementConcurrentScenario,

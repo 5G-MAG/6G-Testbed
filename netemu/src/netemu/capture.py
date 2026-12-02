@@ -18,6 +18,7 @@ mitmproxy instead, that is outside netemu's scope.
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -62,12 +63,17 @@ class CaptureController:
         self._process: Optional[subprocess.Popen] = None
         self._current_file: Optional[Path] = None
         self._metadata: dict = {}
+        # tcpdump's own exit summary, parsed on stop(); keys that tcpdump did
+        # not print stay absent: captured, received_by_filter,
+        # received_by_kernel, dropped_by_kernel, dropped_by_tcpdump.
+        self.stats: dict = {}
 
     def start(
         self,
         filename: Optional[str] = None,
         filter_expr: Optional[str] = None,
         metadata: Optional[dict] = None,
+        buffer_kib: Optional[int] = None,
     ) -> Optional[Path]:
         """
         Start packet capture.
@@ -75,6 +81,12 @@ class CaptureController:
         Args:
             filename: Output filename (auto-generated if not provided)
             filter_expr: BPF filter expression (e.g., "port 443")
+            metadata: Extra fields for the metadata sidecar
+            buffer_kib: Capture ring buffer in KiB (tcpdump -B). Loopback
+                bursts of 64 KB GSO super-packets overflow tcpdump's default
+                ring of about 2 MB and the kernel silently drops most of the
+                frames; 262144 (256 MB) avoids that. None keeps tcpdump's
+                default.
 
         Returns:
             Path to the capture file, or None if failed
@@ -88,6 +100,7 @@ class CaptureController:
             filename = f"capture_{timestamp}.pcap"
 
         self._current_file = self.capture_dir / filename
+        self.stats = {}
 
         cmd = [
             "sudo", "tcpdump",
@@ -95,6 +108,8 @@ class CaptureController:
             "-w", str(self._current_file),
             "-U",  # Packet-buffered output
         ]
+        if buffer_kib:
+            cmd.extend(["-B", str(int(buffer_kib))])
 
         if filter_expr:
             cmd.extend(shlex.split(filter_expr))
@@ -111,6 +126,7 @@ class CaptureController:
                 "pcap_file": self._current_file.name,
                 "interface": self.interface,
                 "filter": filter_expr or "",
+                **({"buffer_kib": int(buffer_kib)} if buffer_kib else {}),
                 "t_start": time.time(),
                 **(metadata or {}),
             }
@@ -154,6 +170,22 @@ class CaptureController:
 
         result = self._current_file
         return_code = self._process.returncode
+        # tcpdump prints its packet and drop summary to stderr on exit.
+        try:
+            raw = self._process.stderr.read() if self._process.stderr else b""
+        except Exception:
+            raw = b""
+        self.stats = self._parse_tcpdump_summary(
+            (raw or b"").decode(errors="replace"))
+        dropped = (self.stats.get("dropped_by_kernel") or 0) \
+            + (self.stats.get("dropped_by_tcpdump") or 0)
+        if dropped:
+            logger.error(
+                "tcpdump dropped %d packets (kernel=%s, tcpdump=%s); pcap byte "
+                "counts are undercounts. Raise the buffer (start(buffer_kib=...)) "
+                "or sysctl net.core.rmem_max.",
+                dropped, self.stats.get("dropped_by_kernel"),
+                self.stats.get("dropped_by_tcpdump"))
         self._process = None
         self._current_file = None
         if return_code not in (0, -15):
@@ -174,6 +206,23 @@ class CaptureController:
 
         logger.info(f"Capture stopped: {result}")
         return result
+
+    @staticmethod
+    def _parse_tcpdump_summary(stderr_text: str) -> dict:
+        """Parse tcpdump's exit summary; lines it did not print stay absent."""
+        stats: dict = {}
+        patterns = {
+            "captured": r"(\d+)\s+packets\s+captured",
+            "received_by_filter": r"(\d+)\s+packets\s+received\s+by\s+filter",
+            "received_by_kernel": r"(\d+)\s+packets\s+received\s+by\s+kernel",
+            "dropped_by_kernel": r"(\d+)\s+packets\s+dropped\s+by\s+kernel",
+            "dropped_by_tcpdump": r"(\d+)\s+packets\s+dropped\s+by\s+tcpdump",
+        }
+        for key, pattern in patterns.items():
+            match = re.search(pattern, stderr_text or "")
+            if match:
+                stats[key] = int(match.group(1))
+        return stats
 
     def is_running(self) -> bool:
         """Check if capture is running."""

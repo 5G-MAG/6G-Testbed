@@ -143,7 +143,7 @@ from clients.encpl_edge_worker import _worker_entry  # noqa: E402
 from analysis.logger import TrafficLogger, LogRecord  # noqa: E402
 from analysis.anonymization import get_anonymizer  # noqa: E402
 from analysis.trace_logger import TraceLogger  # noqa: E402
-from capture.controller import CaptureController  # noqa: E402
+from capture import CaptureController  # noqa: E402
 
 DEFAULT_CONFIG = (AITESTBED_ROOT / "configs"
                   / "scenarios_encoder_placement_concurrent.yaml")
